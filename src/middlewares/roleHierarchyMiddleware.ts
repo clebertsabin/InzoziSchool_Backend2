@@ -7,7 +7,7 @@ import { Database } from '../database';
 // SCHOOL_MANAGER -> manages ADMISSION_MANAGER
 
 const ROLE_HIERARCHY = {
-  'SYSTEM_ADMIN': ['INSPECTOR'],
+  'SYSTEM_ADMIN': ['INSPECTOR','SCHOOL_MANAGER'],
   'SCHOOL_MANAGER': ['ADMISSION_MANAGER']
 };
 
@@ -15,11 +15,11 @@ interface AuthenticatedRequest extends Request {
   user?: {
     id: string;
     roleId: string;
-    role: {
-      name: string;
-    };
+    role: string | { name: string }; // ✅ accepts both cases
     schoolId?: string;
   };
+  managedRoles?: string[];
+  schoolRestriction?: string;
 }
 
 export const checkUserManagementPermission = (requiredPermission: 'create' | 'read' | 'update' | 'delete') => {
@@ -37,15 +37,16 @@ export const checkUserManagementPermission = (requiredPermission: 'create' | 're
         });
       }
 
-      const currentUserRole = currentUser.role.name;
-      
-      // SYSTEM_ADMIN has full access to manage INSPECTORs
+    const currentUserRole =
+        typeof currentUser.role === 'string'
+          ? currentUser.role
+          : currentUser.role.name;
+
       if (currentUserRole === 'SYSTEM_ADMIN') {
         req.managedRoles = ROLE_HIERARCHY['SYSTEM_ADMIN'];
         return next();
       }
-      
-      // SCHOOL_MANAGER can manage ADMISSION_MANAGERs within their school
+
       if (currentUserRole === 'SCHOOL_MANAGER') {
         req.managedRoles = ROLE_HIERARCHY['SCHOOL_MANAGER'];
         if (currentUser.schoolId) {
@@ -53,6 +54,7 @@ export const checkUserManagementPermission = (requiredPermission: 'create' | 're
         }
         return next();
       }
+
       
       // Other roles don't have user management permissions
       return ResponseService({
@@ -185,7 +187,7 @@ export const validateCreateUserRole = async (req: AuthenticatedRequest, res: Res
     }
 
     // For SCHOOL_MANAGER, ensure schoolId is provided and matches their school
-    if (req.user?.role.name === 'SCHOOL_MANAGER') {
+    if (req.user?.role === 'SCHOOL_MANAGER') {
       const { schoolId } = req.body;
       
       if (role.name === 'ADMISSION_MANAGER') {
@@ -203,7 +205,7 @@ export const validateCreateUserRole = async (req: AuthenticatedRequest, res: Res
           return ResponseService({
             status: 403,
             success: false,
-            message: 'You can only create users for your school',
+            message: `You can only create users with in your school only (${req.user.schoolId}), not ${schoolId}.`,
             data: null,
             res
           });

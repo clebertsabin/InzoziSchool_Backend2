@@ -1,21 +1,32 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyToken } from '../utils/helper';
 import { ResponseService } from '../utils/response';
+import { Database } from '../database';
 
-// Import JWTPayload from helper to avoid duplicate definition
+// JWT Payload interface - matches the helper.ts structure
 interface JWTPayload {
     id: string;
     email: string;
-    role: string;
+    role: string; // This is role name, not role ID
     jti: string;
     iat?: number;
     exp?: number;
 }
 
 interface AuthRequest extends Request {
-    user?: JWTPayload;
+    user?: {
+        id: string;
+        email: string;
+        roleId: string;
+        role: {
+            id: string;
+            name: string;
+        };
+        schoolId?: string | undefined;
+        firstName?: string | undefined;
+        lastName?: string | undefined;
+    };
 }
-
 
 export const authenticate = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
@@ -44,21 +55,67 @@ export const authenticate = async (req: AuthRequest, res: Response, next: NextFu
 
         // Verify token and check blacklist
         const decoded = await verifyToken(token);
-        req.user = decoded;
+        
+        // Fetch complete user information with role details
+        const user = await Database.User.findByPk(decoded.id, {
+            include: [{
+                model: Database.Role,
+                as: 'role',
+                attributes: ['id', 'name']
+            }],
+            attributes: ['id', 'email', 'firstName', 'lastName', 'roleId', 'schoolId']
+        });
+
+        if (!user) {
+            return ResponseService({
+                res,
+                status: 401,
+                success: false,
+                message: 'User not found',
+                data: null,
+            });
+        }
+
+        // Verify role matches token
+        const userRole = (user as any).role;
+        if (!userRole || userRole.name !== decoded.role) {
+            return ResponseService({
+                res,
+                status: 401,
+                success: false,
+                message: 'Token role mismatch',
+                data: null,
+            });
+        }
+
+        // Attach user info to request
+        req.user = {
+            id: user.id,
+            email: user.email,
+            roleId: user.roleId,
+            role: {
+                id: userRole.id,
+                name: userRole.name
+            },
+            schoolId: user.schoolId || undefined, // Convert null to undefined
+            firstName: user.firstName,
+            lastName: user.lastName
+        };
 
         next();
     } catch (error) {
+        console.error('Authentication error:', error);
         return ResponseService({
             res,
             status: 401,
             success: false,
-            message: 'Unauthorized',
+            message: 'Invalid or expired token',
             data: null,
         });
     }
 };
 
-// Middleware for role-based access control (optional, reusable)
+// Enhanced role-based access control
 export const authorize = (...allowedRoles: string[]) => {
     return (req: AuthRequest, res: Response, next: NextFunction) => {
         try {
@@ -67,28 +124,31 @@ export const authorize = (...allowedRoles: string[]) => {
                     res,
                     status: 403,
                     success: false,
-                    message: 'Access denied',
+                    message: 'Access denied - authentication required',
                     data: null,
                 });
             }
 
-            if (!allowedRoles.includes(req.user.role)) {
+            const userRole = req.user.role.name;
+            
+            if (!allowedRoles.includes(userRole)) {
                 return ResponseService({
                     res,
                     status: 403,
                     success: false,
-                    message: 'You do not have permission to access this resource',
+                    message: `Access denied - ${userRole} role is not authorized for this resource`,
                     data: null,
                 });
             }
 
             next();
         } catch (error) {
+            console.error('Authorization error:', error);
             return ResponseService({
                 res,
                 status: 500,
                 success: false,
-                message: 'Server error',
+                message: 'Authorization check failed',
                 data: null,
             });
         }

@@ -38,44 +38,43 @@ interface ChangePasswordDto {
 
 export class AuthService {
   // REGISTER
-static async registerWithEmail(dto: RegisterDto, res: Response) {
-  try {
-    const existing = await User.findOne({ where: { email: dto.email } });
-    if (existing) {
-      return ResponseService({ res, status: 409, success: false, message: 'Email already in use', data: null });
+  static async registerWithEmail(dto: RegisterDto, res: Response) {
+    try {
+      const existing = await User.findOne({ where: { email: dto.email } });
+      if (existing) {
+        return ResponseService({ res, status: 409, success: false, message: 'Email already in use', data: null });
+      }
+
+      // Fetch SCHOOL_MANAGER role
+      const role = await Role.findOne({ where: { name: 'SCHOOL_MANAGER' } });
+      if (!role) throw new Error('Default role SCHOOL_MANAGER not found');
+
+      const hashed = await hashPassword(dto.password);
+
+      const user = await User.create({
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        email: dto.email,
+        password: hashed,
+        gender: dto.gender,
+        province: dto.province,
+        district: dto.district,
+        sector: dto.sector,
+        cell: dto.cell,
+        village: dto.village,
+        phone: dto.phone,
+        roleId: role.id, // ✅ assigned dynamically
+        schoolId: null,
+      });
+
+      const token = await generateToken({ id: user.id, email: user.email, role: role.id });
+
+      return ResponseService({ res, status: 201, success: true, message: 'Registration successful', data: { user, token } });
+    } catch (err) {
+      const { message, stack } = err as Error;
+      return ResponseService({ res, status: 500, success: false, data: { message, stack } });
     }
-
-    // Fetch SCHOOL_MANAGER role
-    const role = await Role.findOne({ where: { name: 'SCHOOL_MANAGER' } });
-    if (!role) throw new Error('Default role SCHOOL_MANAGER not found');
-
-    const hashed = await hashPassword(dto.password);
-
-    const user = await User.create({
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-      email: dto.email,
-      password: hashed,
-      gender: dto.gender,
-      province: dto.province,
-      district: dto.district,
-      sector: dto.sector,
-      cell: dto.cell,
-      village: dto.village,
-      phone: dto.phone,
-      roleId: role.id, // ✅ assigned dynamically
-      schoolId: null,
-    });
-
-    const token = await generateToken({ id: user.id, email: user.email, role: role.id });
-
-    return ResponseService({ res, status: 201, success: true, message: 'Registration successful', data: { user, token } });
-  } catch (err) {
-    const { message, stack } = err as Error;
-    return ResponseService({ res, status: 500, success: false, data: { message, stack } });
   }
-}
-
 
   // LOGIN
   static async login(dto: LoginDto, res: Response) {
@@ -100,20 +99,37 @@ static async registerWithEmail(dto: RegisterDto, res: Response) {
           data: null
         });
 
-      const token = await generateToken({ id: user.id, email: user.email, role: user.roleId });
+      const role = await Role.findByPk(user.roleId);
+
+      if (!role) {
+        return ResponseService({
+          res,
+          status: 403,
+          success: false,
+          message: 'User role not found',
+          data: null,
+        });
+      }
+
+      const token = await generateToken({
+        id: user.id,
+        email: user.email,
+        role: role.name,
+      });
+
       return ResponseService({
         res,
         status: 200,
         success: true,
         message: 'Login successful',
-        data: { user, token }
+        data: { user, token },
       });
     } catch (error) {
       return ResponseService({
         res,
         status: 500,
         success: false,
-        data: error
+        data: error,
       });
     }
   }
