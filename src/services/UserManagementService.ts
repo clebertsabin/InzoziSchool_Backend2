@@ -53,6 +53,20 @@ export class UserManagementService {
    */
   static async createUser(userData: CreateUserData, res: Response, managedRoles: string[], schoolRestriction?: string | undefined) {
     try {
+      // Validate required fields
+      const requiredFields = ['firstName', 'lastName', 'gender', 'province', 'district', 'sector', 'cell', 'village', 'phone', 'email', 'roleId'];
+      const missingFields = requiredFields.filter(field => !userData[field as keyof CreateUserData]);
+      
+      if (missingFields.length > 0) {
+        return ResponseService({
+          status: 400,
+          success: false,
+          message: `Missing required fields: ${missingFields.join(', ')}`,
+          data: null,
+          res
+        });
+      }
+
       // Check if email already exists
       const existingUser = await Database.User.findOne({
         where: { email: userData.email }
@@ -62,7 +76,22 @@ export class UserManagementService {
         return ResponseService({
           status: 409,
           success: false,
-          message: 'User with this email already exists',
+          message: 'A user with this email address already exists',
+          data: null,
+          res
+        });
+      }
+
+      // Check if phone already exists
+      const existingPhone = await Database.User.findOne({
+        where: { phone: userData.phone }
+      });
+
+      if (existingPhone) {
+        return ResponseService({
+          status: 409,
+          success: false,
+          message: 'A user with this phone number already exists',
           data: null,
           res
         });
@@ -74,7 +103,7 @@ export class UserManagementService {
         return ResponseService({
           status: 400,
           success: false,
-          message: 'Invalid role specified',
+          message: 'Invalid role specified. Please select a valid role.',
           data: null,
           res
         });
@@ -85,29 +114,53 @@ export class UserManagementService {
         return ResponseService({
           status: 403,
           success: false,
-          message: `You are not authorized to create ${role.name} users`,
+          message: `You are not authorized to create users with ${role.name} role`,
           data: null,
           res
         });
       }
 
-      // For SCHOOL_MANAGER creating ADMISSION_MANAGER, validate school
-      if (schoolRestriction && role.name === 'ADMISSION_MANAGER') {
+      // Validate school assignment for different roles
+      if (role.name === 'ADMISSION_MANAGER') {
         if (!userData.schoolId) {
           return ResponseService({
             status: 400,
             success: false,
-            message: 'School ID is required when creating ADMISSION_MANAGER',
+            message: 'School assignment is required when creating ADMISSION_MANAGER users',
             data: null,
             res
           });
         }
 
-        if (userData.schoolId !== schoolRestriction) {
+        // For SCHOOL_MANAGER creating ADMISSION_MANAGER, validate school restriction
+        if (schoolRestriction && userData.schoolId !== schoolRestriction) {
           return ResponseService({
             status: 403,
             success: false,
-            message: 'You can only create users for your school',
+            message: 'You can only create users for your assigned school',
+            data: null,
+            res
+          });
+        }
+
+        // Verify school exists
+        const school = await Database.School.findByPk(userData.schoolId);
+        if (!school) {
+          return ResponseService({
+            status: 400,
+            success: false,
+            message: 'Invalid school specified',
+            data: null,
+            res
+          });
+        }
+      } else if (role.name === 'INSPECTOR') {
+        // INSPECTORs typically don't belong to a specific school
+        if (userData.schoolId) {
+          return ResponseService({
+            status: 400,
+            success: false,
+            message: 'INSPECTOR users should not be assigned to a specific school',
             data: null,
             res
           });
@@ -116,8 +169,11 @@ export class UserManagementService {
 
       // Generate password if not provided
       let finalPassword = userData.password;
+      let isTemporaryPassword = false;
+      
       if (!finalPassword) {
         finalPassword = this.generateTemporaryPassword();
+        isTemporaryPassword = true;
       }
 
       // Hash the password
@@ -159,13 +215,13 @@ export class UserManagementService {
         attributes: { exclude: ['password'] }
       });
 
-      // Send welcome email with temporary credentials if password was generated
-      if (!userData.password) {
+      // Send welcome email if password was generated
+      if (isTemporaryPassword) {
         try {
           await this.sendWelcomeEmail(userData.email, userData.firstName, finalPassword, role.name);
         } catch (emailError) {
           console.error('Failed to send welcome email:', emailError);
-          // Don't fail user creation if email fails
+          // Log but don't fail user creation
         }
       }
 
@@ -175,7 +231,8 @@ export class UserManagementService {
         message: `${role.name} user created successfully`,
         data: {
           user: createdUser,
-          temporaryPassword: !userData.password ? finalPassword : undefined
+          temporaryPassword: isTemporaryPassword ? finalPassword : undefined,
+          passwordGenerated: isTemporaryPassword
         },
         res
       });
@@ -185,7 +242,7 @@ export class UserManagementService {
       return ResponseService({
         status: 500,
         success: false,
-        message: 'Failed to create user',
+        message: 'Failed to create user due to server error',
         data: null,
         res
       });
@@ -199,6 +256,17 @@ export class UserManagementService {
     try {
       const { managedRoles, schoolRestriction, role, schoolId, page = 1, limit = 10, search } = options;
 
+      // Validate pagination parameters
+      if (page < 1 || limit < 1 || limit > 100) {
+        return ResponseService({
+          status: 400,
+          success: false,
+          message: 'Invalid pagination parameters. Page must be >= 1 and limit must be between 1-100.',
+          data: null,
+          res
+        });
+      }
+
       // Build where conditions
       const whereConditions: any = {};
 
@@ -207,12 +275,31 @@ export class UserManagementService {
         const roleRecord = await Database.Role.findOne({ where: { name: role } });
         if (roleRecord) {
           whereConditions.roleId = roleRecord.id;
+        } else {
+          return ResponseService({
+            status: 400,
+            success: false,
+            message: 'Invalid role specified',
+            data: null,
+            res
+          });
         }
       } else {
         // Show all manageable roles
         const roleRecords = await Database.Role.findAll({
           where: { name: { [Op.in]: managedRoles } }
         });
+        
+        if (roleRecords.length === 0) {
+          return ResponseService({
+            status: 403,
+            success: false,
+            message: 'No manageable roles found',
+            data: null,
+            res
+          });
+        }
+        
         const roleIds = roleRecords.map(r => r.id);
         whereConditions.roleId = { [Op.in]: roleIds };
       }
@@ -221,16 +308,30 @@ export class UserManagementService {
       if (schoolRestriction) {
         whereConditions.schoolId = schoolRestriction;
       } else if (schoolId) {
+        // Validate school exists
+        const school = await Database.School.findByPk(schoolId);
+        if (!school) {
+          return ResponseService({
+            status: 400,
+            success: false,
+            message: 'Invalid school ID specified',
+            data: null,
+            res
+          });
+        }
         whereConditions.schoolId = schoolId;
       }
 
       // Search functionality
-      if (search) {
+      if (search && search.trim()) {
+        const searchTerm = search.trim();
         whereConditions[Op.or] = [
-          { firstName: { [Op.iLike]: `%${search}%` } },
-          { lastName: { [Op.iLike]: `%${search}%` } },
-          { email: { [Op.iLike]: `%${search}%` } },
-          { phone: { [Op.iLike]: `%${search}%` } }
+          { firstName: { [Op.iLike]: `%${searchTerm}%` } },
+          { lastName: { [Op.iLike]: `%${searchTerm}%` } },
+          { email: { [Op.iLike]: `%${searchTerm}%` } },
+          { phone: { [Op.iLike]: `%${searchTerm}%` } },
+          // Combine first and last name search
+          Database.database.literal(`CONCAT("firstName", ' ', "lastName") ILIKE '%${searchTerm}%'`)
         ];
       }
 
@@ -256,7 +357,8 @@ export class UserManagementService {
         attributes: { exclude: ['password'] },
         order: [['createdAt', 'DESC']],
         limit,
-        offset
+        offset,
+        distinct: true // Ensure accurate count with joins
       });
 
       const totalPages = Math.ceil(count / limit);
@@ -264,7 +366,7 @@ export class UserManagementService {
       return ResponseService({
         status: 200,
         success: true,
-        message: 'Users retrieved successfully',
+        message: `Found ${count} user${count !== 1 ? 's' : ''}`,
         data: {
           users,
           pagination: {
@@ -274,6 +376,12 @@ export class UserManagementService {
             usersPerPage: limit,
             hasNextPage: page < totalPages,
             hasPrevPage: page > 1
+          },
+          filters: {
+            managedRoles,
+            appliedRole: role,
+            appliedSchool: schoolId,
+            searchTerm: search
           }
         },
         res
@@ -291,6 +399,11 @@ export class UserManagementService {
     }
   }
 
+
+  /**
+   *
+   * 
+   * 
   /**
    * Get a specific user by ID
    */

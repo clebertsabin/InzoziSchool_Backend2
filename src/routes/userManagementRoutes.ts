@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { UserManagementController } from '../controllers/userManagementController';
 import { authenticate } from '../middlewares/authMiddleware';
 import { ValidationMiddleware } from '../middlewares/validationMiddleware';
-import { 
-  checkUserManagementPermission, 
-  validateManagedUser, 
-  validateCreateUserRole 
+import {
+  checkUserManagementPermission,
+  validateManagedUser,
+  validateCreateUserRole
 } from '../middlewares/roleHierarchyMiddleware';
 import {
   createUserSchema,
@@ -414,39 +414,6 @@ router.post('/users/:userId/reset-password',
   ValidationMiddleware({ type: 'params', schema: userIdParamSchema }),
   validateManagedUser,
   UserManagementController.resetUserPassword
-);
-
-/**
- * @swagger
- * /api/user-management/users/bulk-action:
- *   post:
- *     summary: Perform bulk actions on users (future enhancement)
- *     tags: [User Management]
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               action:
- *                 type: string
- *                 enum: [delete, activate, deactivate]
- *               userIds:
- *                 type: array
- *                 items:
- *                   type: string
- *                   format: uuid
- *     responses:
- *       501:
- *         description: Not implemented yet
- */
-router.post('/users/bulk-action',
-  authenticate,
-  checkUserManagementPermission('update'),
-  UserManagementController.bulkAction
 );
 
 export default router;
